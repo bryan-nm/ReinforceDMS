@@ -1,0 +1,8 @@
+# Core. On Aurora these come from `module load frameworks` (torch + IPEX +
+# oneCCL bindings); install the rest into the venv. On a CUDA box swap in the
+# matching torch wheel. transformers>=4.53 ships the Mixtral architecture used
+# by ProtGPT3.
+torch>=2.4
+transformers>=4.53
+numpy>=1.24
+mpi4py>=3.1        # topology detection under mpiexec (optional on a laptop)
