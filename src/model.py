@@ -131,5 +131,15 @@ def load_model(cfg: ModelCfg, device, *, as_reference: bool = False):
         adapters = inject_lora(model, cfg)
 
     if cfg.grad_checkpoint and not as_reference:
-        model.gradient_checkpointing_enable()
+        # use_reentrant=False both saves memory and keeps the graph connected
+        # through a frozen base (LoRA); enable_input_require_grads() is the belt
+        # -and-braces version for older transformers where reentrant is default
+        # (frozen embeddings would otherwise yield None grads under checkpoint).
+        try:
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False})
+        except TypeError:
+            model.gradient_checkpointing_enable()
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
     return model, adapters
