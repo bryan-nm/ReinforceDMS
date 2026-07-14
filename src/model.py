@@ -88,19 +88,35 @@ def count_trainable(model) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
+def _resolve_attn_impl(attn_impl: str, device) -> str:
+    """Force eager attention on XPU. ProtGPT3 is grouped-query (16 query heads,
+    4 KV heads); IPEX's fused SDPA kernel can't broadcast the mismatched head
+    counts and aborts the GPU with a 'NotPresent' page fault. Eager physically
+    repeats the KV heads (`repeat_kv`) before attention, so no fused kernel is
+    dispatched. Override by editing ModelCfg.attn_impl if a future IPEX fixes it."""
+    dev_type = getattr(device, "type", str(device))
+    if dev_type == "xpu" and attn_impl == "sdpa":
+        print("[model] XPU detected: forcing attn_implementation='eager' "
+              "(IPEX SDPA fused kernel mishandles grouped-query attention).",
+              flush=True)
+        return "eager"
+    return attn_impl
+
+
 def load_model(cfg: ModelCfg, device, *, as_reference: bool = False):
     """Load ProtGPT3. Returns (model, adapters). For a frozen reference
     (`as_reference=True`) or full fine-tune, `adapters` is an empty list."""
     from transformers import AutoModelForCausalLM
 
     dtype = _DTYPES[cfg.dtype]
+    attn_impl = _resolve_attn_impl(cfg.attn_impl, device)
     try:  # transformers >=5 renamed torch_dtype -> dtype
         model = AutoModelForCausalLM.from_pretrained(
-            cfg.model_dir, dtype=dtype, attn_implementation=cfg.attn_impl,
+            cfg.model_dir, dtype=dtype, attn_implementation=attn_impl,
         )
     except TypeError:
         model = AutoModelForCausalLM.from_pretrained(
-            cfg.model_dir, torch_dtype=dtype, attn_implementation=cfg.attn_impl,
+            cfg.model_dir, torch_dtype=dtype, attn_implementation=attn_impl,
         )
     model.config.use_cache = False
     model.to(device)

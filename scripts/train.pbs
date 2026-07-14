@@ -36,14 +36,21 @@ export CCL_ATL_TRANSPORT=mpi
 export FI_PROVIDER=cxi
 export CCL_ZE_IPC_EXCHANGE=pidfd
 
+CKPT_DIR="$RDMS_OUT_DIR/checkpoints"
+
 mpiexec -n ${NRANKS} -ppn ${RANKS_PER_NODE} --cpu-bind depth -d 8 \
     python -m src.train --device xpu \
         --epochs 3 --batch-size 4 --grad-accum 1 --lr 1e-4 \
         --loss dpo --beta 0.1 --consistency-weight 0.05 \
         --eval-on val --eval-every-epochs 1 \
-        --ckpt-dir "$RDMS_OUT_DIR/checkpoints"
+        --ckpt-dir "$CKPT_DIR"
 
-# Final held-out TEST score with the reference delta.
-mpiexec -n ${NRANKS} -ppn ${RANKS_PER_NODE} --cpu-bind depth -d 8 \
-    python -m src.eval_cli --device xpu --split test --baseline \
-        --ckpt "$RDMS_OUT_DIR/checkpoints/best.pt"
+# Final held-out TEST score with the reference delta — only if training produced
+# a checkpoint (don't launch a 192-rank job against a missing file).
+if [ -f "$CKPT_DIR/best.pt" ]; then
+    mpiexec -n ${NRANKS} -ppn ${RANKS_PER_NODE} --cpu-bind depth -d 8 \
+        python -m src.eval_cli --device xpu --split test --baseline \
+            --ckpt "$CKPT_DIR/best.pt"
+else
+    echo "[pbs] $CKPT_DIR/best.pt not found — training did not complete; skipping test eval"
+fi

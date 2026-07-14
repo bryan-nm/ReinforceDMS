@@ -34,6 +34,13 @@ def main():
     args = p.parse_args()
 
     env = dist.init_distributed(args.device)
+    if not os.path.exists(args.ckpt):
+        if env.is_main:
+            print(f"[eval] checkpoint not found: {args.ckpt}\n"
+                  f"       (did training finish and write it? nothing to evaluate)",
+                  flush=True)
+        dist.cleanup()
+        return
     dcfg = DataCfg(data_dir=args.data_dir)
     tcfg = TrainCfg()
     assays = discover_assays(dcfg)
