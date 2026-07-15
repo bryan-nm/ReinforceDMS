@@ -22,10 +22,11 @@ from typing import List
 # Paths (env-overridable)
 # ---------------------------------------------------------------------------
 MODEL_DIR = os.environ.get(
-    "RDMS_MODEL_DIR", "/Users/bryan/Documents/models/ProtGPT3-1.3B-dpo"
+    "RDMS_MODEL_DIR", "/flare/NLDesignProtein/bryan/RL-dev-space/models/ProtGPT3-1.3B-dpo"
 )
 DATA_DIR = os.environ.get(
-    "RDMS_DATA_DIR", "/Users/bryan/Documents/datasets/DMS_ProteinGym_substitutions"
+    "RDMS_DATA_DIR", "/flare/NLDesignProtein/bryan/RL-dev-space/datasets/DMS_ProteinGym_substitutions"
+
 )
 OUT_DIR = os.environ.get(
     "RDMS_OUT_DIR", os.path.join(os.path.dirname(__file__), "runs")
