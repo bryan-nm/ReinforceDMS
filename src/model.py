@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+from dataclasses import replace
 from typing import Iterator, List
 
 import torch
@@ -120,6 +121,13 @@ def load_model(cfg: ModelCfg, device, *, as_reference: bool = False):
         )
     model.config.use_cache = False
     model.to(device)
+
+    if cfg.grad_checkpoint and not as_reference and cfg.lora_dropout > 0:
+        # Dropout randomness isn't reproduced on the XPU checkpoint recompute,
+        # which flips MoE top-2 routing and raises CheckpointError. Force it off.
+        print(f"[model] grad checkpointing on: coercing lora_dropout "
+              f"{cfg.lora_dropout} -> 0.0 (non-reproducible on recompute).", flush=True)
+        cfg = replace(cfg, lora_dropout=0.0)
 
     if as_reference or cfg.full_finetune:
         if as_reference:

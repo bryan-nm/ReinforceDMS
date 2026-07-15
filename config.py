@@ -77,7 +77,10 @@ class ModelCfg:
     # LoRA
     lora_rank: int = 16
     lora_alpha: int = 32
-    lora_dropout: float = 0.05
+    # 0.0: LoRA dropout is the only stochastic op inside a checkpointed decoder
+    # layer, and its RNG isn't reproduced on the XPU recompute -> Mixtral MoE
+    # routing counts differ -> CheckpointError. Keep at 0 while grad-checkpointing.
+    lora_dropout: float = 0.0
     lora_targets: List[str] = field(
         default_factory=lambda: ["q_proj", "k_proj", "v_proj", "o_proj"]
     )
