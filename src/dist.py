@@ -211,11 +211,20 @@ def all_gather_object(obj) -> list:
     return out
 
 
-def min_across_ranks(x: int) -> int:
+def min_across_ranks(x: int, device=None) -> int:
     """Return the minimum of an int across all ranks (keeps per-rank step counts
-    equal so `average_gradients` is called the same number of times everywhere)."""
+    equal so `average_gradients` is called the same number of times everywhere).
+
+    The tensor must sit on the backend's device: xccl/nccl have no CPU collective
+    ('No backend type associated with device type cpu'), so place it on the XPU/
+    CUDA device (passed in, or inferred from the current device)."""
     if not (torch.distributed.is_available() and torch.distributed.is_initialized()):
         return x
-    t = torch.tensor([x])
+    if device is None:
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            device = torch.device(f"xpu:{torch.xpu.current_device()}")
+        elif torch.cuda.is_available():
+            device = torch.device(f"cuda:{torch.cuda.current_device()}")
+    t = torch.tensor([x], device=device)
     torch.distributed.all_reduce(t, op=torch.distributed.ReduceOp.MIN)
     return int(t.item())

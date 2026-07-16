@@ -148,7 +148,7 @@ def main():
     def rank_batches(epoch):
         return epoch_microbatches(pairs, ds.assays, epoch, env.rank,
                                   env.world_size, tcfg.max_tokens_per_microbatch)
-    steps_per_epoch = max(dist.min_across_ranks(len(rank_batches(0))), 1)
+    steps_per_epoch = max(dist.min_across_ranks(len(rank_batches(0)), env.device), 1)
     opt_steps_per_epoch = max(steps_per_epoch // tcfg.grad_accum, 1)
     total_opt = opt_steps_per_epoch * tcfg.epochs
     warmup = int(tcfg.warmup_frac * total_opt)
