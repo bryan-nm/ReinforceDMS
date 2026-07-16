@@ -40,7 +40,7 @@ CKPT_DIR="$RDMS_OUT_DIR/checkpoints"
 
 mpiexec -n ${NRANKS} -ppn ${RANKS_PER_NODE} --cpu-bind depth -d 8 \
     python -m src.train --device xpu \
-        --epochs 3 --batch-size 4 --grad-accum 1 --lr 1e-4 \
+        --epochs 3 --max-tokens 8192 --grad-accum 1 --lr 1e-4 \
         --loss dpo --beta 0.1 --consistency-weight 0.05 \
         --eval-on val --eval-every-epochs 1 \
         --ckpt-dir "$CKPT_DIR"

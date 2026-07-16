@@ -1,10 +1,11 @@
 """Bidirectional DPO training of ProtGPT3 on ProteinGym DMS preference pairs.
 
 Launch (Aurora, under mpiexec — see scripts/train.pbs):
-    python -m src.train --device xpu --epochs 3 --batch-size 4
+    python -m src.train --device xpu --epochs 3 --max-tokens 8192
 
 Local smoke test (tiny, CPU):
-    python -m src.train --device cpu --epochs 1 --batch-size 2 \
+    RDMS_DATA_DIR=... RDMS_MODEL_DIR=... \
+    python -m src.train --device cpu --epochs 1 --max-tokens 2500 \
         --pairs-per-assay 50 --max-assays 6 --eval-every-epochs 1
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ import torch
 from config import DataCfg, ModelCfg, TrainCfg
 from src import dist
 from src.data import (PairDataset, build_pairs, collate, discover_assays,
-                      split_by_protein)
+                      epoch_microbatches, split_by_protein)
 from src.dpo import dpo_step
 from src.evaluate import evaluate
 from src.model import (count_trainable, load_model, trainable_parameters)
@@ -52,7 +53,8 @@ def parse_args():
     p.add_argument("--consistency-weight", type=float, default=t.consistency_weight)
     p.add_argument("--label-smoothing", type=float, default=t.label_smoothing)
     # optimization
-    p.add_argument("--batch-size", type=int, default=t.batch_size)
+    p.add_argument("--max-tokens", type=int, default=t.max_tokens_per_microbatch,
+                   help="token budget per microbatch (pairs*4*padded_max_len)")
     p.add_argument("--grad-accum", type=int, default=t.grad_accum)
     p.add_argument("--epochs", type=int, default=t.epochs)
     p.add_argument("--lr", type=float, default=t.lr)
@@ -76,8 +78,8 @@ def build_cfgs(a):
                  attn_impl=a.attn_impl)
     t = TrainCfg(loss=a.loss, beta=a.beta, score_weighting=not a.no_score_weighting,
                  consistency_weight=a.consistency_weight, label_smoothing=a.label_smoothing,
-                 batch_size=a.batch_size, grad_accum=a.grad_accum, epochs=a.epochs,
-                 lr=a.lr, seed=a.seed, log_every=a.log_every,
+                 max_tokens_per_microbatch=a.max_tokens, grad_accum=a.grad_accum,
+                 epochs=a.epochs, lr=a.lr, seed=a.seed, log_every=a.log_every,
                  eval_every_epochs=a.eval_every_epochs,
                  eval_max_variants_per_assay=a.eval_max_variants, ckpt_dir=a.ckpt_dir,
                  resume=a.resume)
@@ -139,11 +141,20 @@ def main():
 
     opt = torch.optim.AdamW(params, lr=tcfg.lr, weight_decay=tcfg.weight_decay,
                             betas=(0.9, 0.95))
-    per_rank = (len(pairs) // max(env.world_size * tcfg.batch_size, 1)) * tcfg.batch_size
-    steps_per_epoch = max(per_rank // tcfg.batch_size, 1)
-    total_steps = steps_per_epoch * tcfg.epochs
-    warmup = int(tcfg.warmup_frac * total_steps)
-    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_lambda(s, total_steps, warmup))
+
+    # Token-budget microbatching (no gradient checkpointing on XPU — MoE routing
+    # non-determinism breaks the recompute check). Microbatch count varies with
+    # the length mix, so equalize steps across ranks with a MIN-reduce.
+    def rank_batches(epoch):
+        return epoch_microbatches(pairs, ds.assays, epoch, env.rank,
+                                  env.world_size, tcfg.max_tokens_per_microbatch)
+    steps_per_epoch = max(dist.min_across_ranks(len(rank_batches(0))), 1)
+    opt_steps_per_epoch = max(steps_per_epoch // tcfg.grad_accum, 1)
+    total_opt = opt_steps_per_epoch * tcfg.epochs
+    warmup = int(tcfg.warmup_frac * total_opt)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_lambda(s, total_opt, warmup))
+    log(f"[train] ~{steps_per_epoch} microbatches/epoch/rank "
+        f"(token budget {tcfg.max_tokens_per_microbatch})")
 
     start_epoch, best = 0, -1.0
     if tcfg.resume and os.path.exists(tcfg.resume):
@@ -167,28 +178,27 @@ def main():
     # ---- train ----
     for epoch in range(start_epoch, tcfg.epochs):
         model.train()
-        perm = np.random.RandomState(1000 + epoch).permutation(len(pairs))[:per_rank * env.world_size]
-        my = perm[env.rank * per_rank:(env.rank + 1) * per_rank]
+        batches = rank_batches(epoch)[:steps_per_epoch]   # equal count across ranks
         opt.zero_grad(set_to_none=True)
-        t0, run = time.time(), {}
-        for step in range(steps_per_epoch):
-            idxs = my[step * tcfg.batch_size:(step + 1) * tcfg.batch_size]
-            batch = collate([ds.encoded(int(i)) for i in idxs], device=env.device)
+        t0, run, npairs = time.time(), {}, 0
+        for step, idxs in enumerate(batches):
+            batch = collate([ds.encoded(i) for i in idxs], device=env.device)
             out = dpo_step(model, adapters, batch, tcfg, ref_model=ref_model)
             (out.loss / tcfg.grad_accum).backward()
-            if (step + 1) % tcfg.grad_accum == 0 or step + 1 == steps_per_epoch:
+            if (step + 1) % tcfg.grad_accum == 0 or step + 1 == len(batches):
                 dist.average_gradients(params)
                 torch.nn.utils.clip_grad_norm_(params, tcfg.grad_clip)
                 opt.step(); sched.step(); opt.zero_grad(set_to_none=True)
             for k, v in out.metrics.items():
                 run[k] = run.get(k, 0.0) + v
+            npairs += len(idxs)
             if env.is_main and (step + 1) % tcfg.log_every == 0:
                 n = tcfg.log_every
                 sps = (step + 1) / (time.time() - t0)
                 log(f"[e{epoch} {step+1}/{steps_per_epoch}] lr={sched.get_last_lr()[0]:.2e} "
                     f"loss={run['loss']/n:.4f} acc={run['acc']/n:.3f} "
                     f"margin={run['margin']/n:+.3f} dir_agree={run['dir_agree']/n:.3f} "
-                    f"({sps:.2f} it/s)")
+                    f"avg_pairs/b={npairs/(step+1):.1f} ({sps:.2f} it/s)")
                 run = {}
 
         # ---- periodic held-out eval ----

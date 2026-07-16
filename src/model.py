@@ -122,6 +122,12 @@ def load_model(cfg: ModelCfg, device, *, as_reference: bool = False):
     model.config.use_cache = False
     model.to(device)
 
+    if cfg.grad_checkpoint and not as_reference and getattr(device, "type", "") == "xpu":
+        print("[model] WARNING: gradient checkpointing on XPU is unreliable with "
+              "Mixtral MoE — routing non-determinism makes the recompute mismatch "
+              "(CheckpointError). Prefer token-budget microbatching (default).",
+              flush=True)
+
     if cfg.grad_checkpoint and not as_reference and cfg.lora_dropout > 0:
         # Dropout randomness isn't reproduced on the XPU checkpoint recompute,
         # which flips MoE top-2 routing and raises CheckpointError. Force it off.

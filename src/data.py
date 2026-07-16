@@ -144,6 +144,53 @@ def build_pairs(train_assays: List[Assay], cfg: DataCfg) -> List[Pair]:
     return pairs
 
 
+def pack_microbatches(indices: List[int], lengths: List[int], max_tokens: int
+                     ) -> List[List[int]]:
+    """Greedily pack length-sorted pairs into microbatches under a token budget.
+
+    Each pair contributes 4 scored sequences (chosen/rejected x n2c/c2n), all
+    padded to the batch's longest sequence, so a microbatch's cost is
+    `count * 4 * padded_max_len`. `indices`/`lengths` must be sorted ascending by
+    length (keeps padding waste low). A single pair that alone exceeds the budget
+    still forms its own batch — never dropped. This bounds peak activation memory
+    per step regardless of the sequence-length mix, which is what lets us train
+    without gradient checkpointing.
+    """
+    batches: List[List[int]] = []
+    cur: List[int] = []
+    cur_max = 0
+    for idx, L in zip(indices, lengths):
+        padded = L + 3  # BOS, dir, EOS
+        new_max = max(cur_max, padded)
+        if cur and (len(cur) + 1) * 4 * new_max > max_tokens:
+            batches.append(cur)
+            cur, cur_max = [], 0
+            new_max = padded
+        cur.append(idx)
+        cur_max = new_max
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def epoch_microbatches(pairs: List[Pair], assays: List[Assay], epoch: int,
+                       rank: int, world: int, max_tokens: int) -> List[List[int]]:
+    """Deterministically shard pairs for this rank/epoch and pack them into
+    length-bucketed, token-budgeted microbatches (order shuffled so the model
+    doesn't see all-short-then-all-long)."""
+    perm = np.random.RandomState(1000 + epoch).permutation(len(pairs))
+    n_use = (len(pairs) // max(world, 1)) * max(world, 1)
+    perm = perm[:n_use]
+    shard = perm[rank::world] if world > 1 else perm
+    lengths = np.array([assays[pairs[i].assay_idx].seq_len for i in shard])
+    order = np.argsort(lengths, kind="mergesort")
+    s_idx = [int(shard[o]) for o in order]
+    s_len = [int(lengths[o]) for o in order]
+    batches = pack_microbatches(s_idx, s_len, max_tokens)
+    random.Random(2000 + epoch * 100003 + rank).shuffle(batches)
+    return batches
+
+
 class PairDataset:
     """Holds the train assays + the flat pair list. Indexing returns encoded
     token-id lists for all four framings (chosen/rejected x n2c/c2n)."""
