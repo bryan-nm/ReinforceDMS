@@ -96,7 +96,12 @@ class TrainCfg:
     consistency_weight: float = 0.05  # penalize N2C/C2N margin sign disagreement
     label_smoothing: float = 0.0     # cDPO-style; 0 disables
     # optimization
-    batch_size: int = 4              # pairs per rank per step
+    # Token-budget microbatching bounds peak memory instead of a fixed pair
+    # count (gradient checkpointing is unusable on XPU — MoE routing
+    # non-determinism breaks the recompute check). Cap = pairs * 4 framings *
+    # padded_max_len per step. ~8192 keeps a full-length batch near ~30 GB/tile;
+    # raise for throughput if memory allows, lower if you still OOM.
+    max_tokens_per_microbatch: int = 8192
     grad_accum: int = 1
     epochs: int = 3
     lr: float = 1e-4
