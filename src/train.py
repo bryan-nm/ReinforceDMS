@@ -119,6 +119,7 @@ def main():
     torch.manual_seed(tcfg.seed)
     np.random.seed(tcfg.seed)
     log = (lambda *m: print(*m, flush=True)) if env.is_main else (lambda *m: None)
+    debug_shapes = bool(os.environ.get("RDMS_DEBUG_SHAPES"))
 
     # ---- data ----
     assays = discover_assays(dcfg, limit=a.max_assays)
@@ -183,6 +184,12 @@ def main():
         t0, run, npairs = time.time(), {}, 0
         for step, idxs in enumerate(batches):
             batch = collate([ds.encoded(i) for i in idxs], device=env.device)
+            if debug_shapes:
+                # Flushed BEFORE the forward on every rank: the last [shape] line
+                # before a GPU abort identifies the microbatch that triggered it.
+                print(f"[shape] r{env.rank} e{epoch} s{step+1}/{len(batches)} "
+                      f"nseq={batch['ids'].shape[0]} L={batch['ids'].shape[1]} "
+                      f"pairs={batch['B']}", flush=True)
             out = dpo_step(model, adapters, batch, tcfg, ref_model=ref_model)
             (out.loss / tcfg.grad_accum).backward()
             if (step + 1) % tcfg.grad_accum == 0 or step + 1 == len(batches):

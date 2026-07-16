@@ -50,13 +50,16 @@ def dpo_step(policy, adapters, batch, cfg: TrainCfg, ref_model=None) -> DPOOut:
 
     ids, mask, B = batch["ids"], batch["mask"], batch["B"]
 
-    pol = seq_logprob(policy, ids, mask)                       # grad path
+    # Reference forward FIRST (no_grad -> nothing retained), so its transient
+    # activations don't coexist with the policy autograd graph. ref is a tiny
+    # [4B] tensor; computing it before the policy forward cuts peak memory.
     with torch.no_grad():
         if ref_model is not None:
             ref = seq_logprob(ref_model, ids, mask)
         else:
             with adapters_disabled(adapters):
                 ref = seq_logprob(policy, ids, mask)
+    pol = seq_logprob(policy, ids, mask)                       # grad path
 
     pc_n, pc_c, pr_n, pr_c = _split4(pol, B)
     rc_n, rc_c, rr_n, rr_c = _split4(ref, B)
