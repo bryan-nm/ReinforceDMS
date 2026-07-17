@@ -149,12 +149,15 @@ def main():
     def rank_batches(epoch):
         return epoch_microbatches(pairs, ds.assays, epoch, env.rank,
                                   env.world_size, tcfg.max_tokens_per_microbatch)
-    steps_per_epoch = max(dist.min_across_ranks(len(rank_batches(0)), env.device), 1)
-    opt_steps_per_epoch = max(steps_per_epoch // tcfg.grad_accum, 1)
-    total_opt = opt_steps_per_epoch * tcfg.epochs
+    # Each epoch's length-bucketed packing yields a different per-rank microbatch
+    # count, so the equal-steps MIN must be recomputed PER EPOCH (see the loop) —
+    # a fixed count would leave short ranks calling fewer collectives than long
+    # ranks and deadlock at the epoch tail. This is just a schedule-size estimate.
+    est_steps = max(dist.min_across_ranks(len(rank_batches(0)), env.device), 1)
+    total_opt = max(est_steps // tcfg.grad_accum, 1) * tcfg.epochs
     warmup = int(tcfg.warmup_frac * total_opt)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_lambda(s, total_opt, warmup))
-    log(f"[train] ~{steps_per_epoch} microbatches/epoch/rank "
+    log(f"[train] ~{est_steps} microbatches/epoch/rank "
         f"(token budget {tcfg.max_tokens_per_microbatch})")
 
     start_epoch, best = 0, -1.0
@@ -179,7 +182,11 @@ def main():
     # ---- train ----
     for epoch in range(start_epoch, tcfg.epochs):
         model.train()
-        batches = rank_batches(epoch)[:steps_per_epoch]   # equal count across ranks
+        # Recompute this epoch's equal step count across ranks (packing differs
+        # per epoch) so every rank fires the same number of collectives.
+        batches = rank_batches(epoch)
+        steps_per_epoch = max(dist.min_across_ranks(len(batches), env.device), 1)
+        batches = batches[:steps_per_epoch]
         opt.zero_grad(set_to_none=True)
         t0, run, npairs = time.time(), {}, 0
         for step, idxs in enumerate(batches):
